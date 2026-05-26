@@ -50,6 +50,9 @@ public struct StripePaymentConfiguration {
     public var allowsPaymentMethodsRequiringShippingAddress: Bool?
     /// The billing information for the customer.
     public var defaultBillingDetails: BillingDetails?
+    /// How billing details (name, email, phone, address) are collected during checkout.
+    /// When unset, the SDK default (`.automatic` for every field) is used — i.e. no behavior change.
+    public var billingDetailsCollectionConfiguration: BillingDetailsCollectionConfiguration?
     /// The shipping information for the customer. If set, PaymentSheet will pre-populate the form fields with the values provided. This is used to display a "Billing address is same as shipping" checkbox if defaultBillingDetails is not provided. If name and line1 are populated, it's also attached to the PaymentIntent during payment.
     public var shippingDetails: AddressDetails?
     /// A list of preferred networks that should be used to process payments made with a co-branded card if your user hasn't selected a network themselves.
@@ -208,6 +211,100 @@ public struct StripePaymentConfiguration {
         typealias PlatformBillingDetails = PaymentSheet.BillingDetails // happens to be the same type name on iOS and Android
         var platformBillingDetails: PlatformBillingDetails {
             PaymentSheet.BillingDetails(address: address.platformAddress, email: email, name: name, phone: phone)
+        }
+        #endif
+    }
+
+    /// Configuration for how billing details (name, email, phone, address) are collected from the customer.
+    ///
+    /// This is a wrapper around the iOS [`PaymentSheet.BillingDetailsCollectionConfiguration`](https://stripe.dev/stripe-ios/stripepaymentsheet/documentation/stripepaymentsheet/paymentsheet/billingdetailscollectionconfiguration) and Android [`com.stripe.android.paymentsheet.PaymentSheet.BillingDetailsCollectionConfiguration`](https://stripe.dev/stripe-android/paymentsheet/com.stripe.android.paymentsheet/-payment-sheet/-billing-details-collection-configuration/index.html).
+    ///
+    /// Every field defaults to `.automatic`, which matches the SDK default (collect only what the payment method requires).
+    public struct BillingDetailsCollectionConfiguration: Equatable {
+        /// How to collect the name field. Defaults to `.automatic`.
+        public var name: CollectionMode
+        /// How to collect the phone field. Defaults to `.automatic`.
+        public var phone: CollectionMode
+        /// How to collect the email field. Defaults to `.automatic`.
+        public var email: CollectionMode
+        /// How to collect the billing address. Defaults to `.automatic`.
+        public var address: AddressCollectionMode
+        /// Whether the values in `defaultBillingDetails` are attached to the payment method (not just used to prefill the form). Defaults to `false`.
+        public var attachDefaultsToPaymentMethod: Bool
+
+        public init(name: CollectionMode = .automatic, phone: CollectionMode = .automatic, email: CollectionMode = .automatic, address: AddressCollectionMode = .automatic, attachDefaultsToPaymentMethod: Bool = false) {
+            self.name = name
+            self.phone = phone
+            self.email = email
+            self.address = address
+            self.attachDefaultsToPaymentMethod = attachDefaultsToPaymentMethod
+        }
+
+        /// Collection behavior for the name / phone / email fields.
+        public enum CollectionMode: Equatable {
+            /// Collect the field only if the payment method requires it.
+            case automatic
+            /// Never collect the field.
+            case never
+            /// Always collect the field, even when the payment method doesn't require it.
+            case always
+
+            #if SKIP || os(iOS)
+            typealias PlatformCollectionMode = PaymentSheet.BillingDetailsCollectionConfiguration.CollectionMode // same type name on iOS and Android
+            var platformCollectionMode: PlatformCollectionMode {
+                #if SKIP
+                switch self {
+                case .automatic: return PlatformCollectionMode.Automatic
+                case .never: return PlatformCollectionMode.Never
+                case .always: return PlatformCollectionMode.Always
+                }
+                #else
+                switch self {
+                case .automatic: return PlatformCollectionMode.automatic
+                case .never: return PlatformCollectionMode.never
+                case .always: return PlatformCollectionMode.always
+                }
+                #endif
+            }
+            #endif
+        }
+
+        /// Collection behavior for the billing address.
+        public enum AddressCollectionMode: Equatable {
+            /// Collect only the address fields the payment method requires (possibly none).
+            case automatic
+            /// Never collect the billing address.
+            case never
+            /// Collect the full billing address regardless of the payment method's requirements.
+            case full
+
+            #if SKIP || os(iOS)
+            typealias PlatformAddressCollectionMode = PaymentSheet.BillingDetailsCollectionConfiguration.AddressCollectionMode // same type name on iOS and Android
+            var platformAddressCollectionMode: PlatformAddressCollectionMode {
+                #if SKIP
+                switch self {
+                case .automatic: return PlatformAddressCollectionMode.Automatic
+                case .never: return PlatformAddressCollectionMode.Never
+                case .full: return PlatformAddressCollectionMode.Full
+                }
+                #else
+                switch self {
+                case .automatic: return PlatformAddressCollectionMode.automatic
+                case .never: return PlatformAddressCollectionMode.never
+                case .full: return PlatformAddressCollectionMode.full
+                }
+                #endif
+            }
+            #endif
+        }
+
+        #if SKIP
+        // Android's BillingDetailsCollectionConfiguration is a Kotlin data class with a public memberwise
+        // constructor, so it can be built directly. (On iOS the struct's memberwise init is internal to the
+        // Stripe module, so we instead mutate the Configuration's default value in place — see body.)
+        typealias PlatformBillingDetailsCollectionConfiguration = PaymentSheet.BillingDetailsCollectionConfiguration
+        var platformBillingDetailsCollectionConfiguration: PlatformBillingDetailsCollectionConfiguration {
+            PaymentSheet.BillingDetailsCollectionConfiguration(name: name.platformCollectionMode, phone: phone.platformCollectionMode, email: email.platformCollectionMode, address: address.platformAddressCollectionMode, attachDefaultsToPaymentMethod: attachDefaultsToPaymentMethod)
         }
         #endif
     }
@@ -456,6 +553,15 @@ public struct StripePaymentButton<Label>: View where Label : View {
         if let defaultBillingDetails = configuration.defaultBillingDetails {
             paymentConfig.defaultBillingDetails = defaultBillingDetails.platformBillingDetails
         }
+        if let bdcc = configuration.billingDetailsCollectionConfiguration {
+            // The iOS struct's memberwise init is internal to the Stripe module, so mutate the
+            // Configuration's default value in place rather than constructing a new one.
+            paymentConfig.billingDetailsCollectionConfiguration.name = bdcc.name.platformCollectionMode
+            paymentConfig.billingDetailsCollectionConfiguration.phone = bdcc.phone.platformCollectionMode
+            paymentConfig.billingDetailsCollectionConfiguration.email = bdcc.email.platformCollectionMode
+            paymentConfig.billingDetailsCollectionConfiguration.address = bdcc.address.platformAddressCollectionMode
+            paymentConfig.billingDetailsCollectionConfiguration.attachDefaultsToPaymentMethod = bdcc.attachDefaultsToPaymentMethod
+        }
         if let shippingDetails = configuration.shippingDetails {
             paymentConfig.shippingDetails = { shippingDetails.platformShippingDetails }
         }
@@ -493,6 +599,9 @@ public struct StripePaymentButton<Label>: View where Label : View {
         }
         if let defaultBillingDetails = configuration.defaultBillingDetails {
             cfgbuilder = cfgbuilder.defaultBillingDetails(defaultBillingDetails.platformBillingDetails)
+        }
+        if let bdcc = configuration.billingDetailsCollectionConfiguration {
+            cfgbuilder = cfgbuilder.billingDetailsCollectionConfiguration(bdcc.platformBillingDetailsCollectionConfiguration)
         }
         if let shippingDetails = configuration.shippingDetails {
             cfgbuilder = cfgbuilder.shippingDetails(shippingDetails.platformShippingDetails)
