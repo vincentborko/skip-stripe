@@ -64,6 +64,44 @@ final class SkipStripeTests: XCTestCase {
         XCTAssertEqual(BDCC(address: AddrMode.never).address, AddrMode.never)
     }
 
+    // The platform mapping (`platformPrimaryColor` UIColor / Android Colors.Builder) only exists on
+    // iOS/Android, but the bug-prone core — packing 0...1 sRGB components into an Android @ColorInt ARGB
+    // Int (channel ordering, 0...255 scaling, rounding, clamping) — is pure arithmetic and exercised here.
+    func testAppearancePrimaryColorPacking() throws {
+        typealias PrimaryColor = StripePaymentConfiguration.Appearance.PrimaryColor
+        // Channel ordering + scaling, verified by extracting each byte back out (independent of the packing
+        // formula). ARGB layout: alpha bits 24-31, red 16-23, green 8-15, blue 0-7.
+        let c = PrimaryColor(red: 0.2, green: 0.4, blue: 0.6, opacity: 0.8).argbColorInt
+        XCTAssertEqual((c >> 24) & 0xFF, 204, "alpha = 0.8 * 255")
+        XCTAssertEqual((c >> 16) & 0xFF, 51, "red = 0.2 * 255")
+        XCTAssertEqual((c >> 8) & 0xFF, 102, "green = 0.4 * 255")
+        XCTAssertEqual(c & 0xFF, 153, "blue = 0.6 * 255")
+        // opacity defaults to fully opaque (alpha 255)
+        XCTAssertEqual((PrimaryColor(red: 0, green: 0, blue: 0).argbColorInt >> 24) & 0xFF, 255)
+        // half opacity rounds 127.5 → 128
+        XCTAssertEqual((PrimaryColor(red: 0, green: 0, blue: 0, opacity: 0.5).argbColorInt >> 24) & 0xFF, 128)
+        // out-of-range components are clamped to 0...1 before scaling
+        let clamped = PrimaryColor(red: 2.0, green: -1.0, blue: 0.5, opacity: 5.0).argbColorInt
+        XCTAssertEqual((clamped >> 16) & 0xFF, 255, "red clamps high")
+        XCTAssertEqual((clamped >> 8) & 0xFF, 0, "green clamps low")
+        XCTAssertEqual(clamped & 0xFF, 128, "blue 0.5 → 128")
+        XCTAssertEqual((clamped >> 24) & 0xFF, 255, "opacity clamps high")
+    }
+
+    func testAppearanceDefaults() throws {
+        typealias Appearance = StripePaymentConfiguration.Appearance
+        // unset → nil primary color, and unset on the parent config (→ SDK default appearance, no behavior change)
+        XCTAssertNil(Appearance().primaryColor)
+        let config = StripePaymentConfiguration(merchantName: "M", customerID: "c", ephemeralKeySecret: "e", clientSecret: "s")
+        XCTAssertNil(config.appearance)
+        // default opacity is fully opaque
+        XCTAssertEqual(Appearance.PrimaryColor(red: 0.1, green: 0.2, blue: 0.3).opacity, 1.0)
+        // value semantics + Equatable
+        let brand = Appearance.PrimaryColor(red: 0.1, green: 0.2, blue: 0.3)
+        XCTAssertEqual(Appearance(primaryColor: brand), Appearance(primaryColor: brand))
+        XCTAssertNotEqual(Appearance(primaryColor: brand), Appearance())
+    }
+
 }
 
 struct TestData : Codable, Hashable {

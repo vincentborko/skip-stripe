@@ -53,6 +53,9 @@ public struct StripePaymentConfiguration {
     /// How billing details (name, email, phone, address) are collected during checkout.
     /// When unset, the SDK default (`.automatic` for every field) is used — i.e. no behavior change.
     public var billingDetailsCollectionConfiguration: BillingDetailsCollectionConfiguration?
+    /// Visual theming for the payment sheet. Currently a small, app-matching slice: the accent / primary color.
+    /// When unset, the SDK's default appearance is used — i.e. no behavior change.
+    public var appearance: Appearance?
     /// The shipping information for the customer. If set, PaymentSheet will pre-populate the form fields with the values provided. This is used to display a "Billing address is same as shipping" checkbox if defaultBillingDetails is not provided. If name and line1 are populated, it's also attached to the PaymentIntent during payment.
     public var shippingDetails: AddressDetails?
     /// A list of preferred networks that should be used to process payments made with a co-branded card if your user hasn't selected a network themselves.
@@ -309,6 +312,57 @@ public struct StripePaymentConfiguration {
         #endif
     }
 
+    /// Visual theming for the payment sheet.
+    ///
+    /// This is a deliberately small, app-matching slice of the iOS [`PaymentSheet.Appearance`](https://stripe.dev/stripe-ios/stripepaymentsheet/documentation/stripepaymentsheet/paymentsheet/appearance) and Android [`com.stripe.android.paymentsheet.PaymentSheet.Appearance`](https://stripe.dev/stripe-android/paymentsheet/com.stripe.android.paymentsheet/-payment-sheet/-appearance/index.html): it exposes only the accent / primary color (the color used for the primary button, selected states, etc.). The remaining appearance knobs (fonts, shapes, the full color palette) are intentionally not bridged yet. When `primaryColor` is unset the SDK's default palette is used — i.e. no behavior change.
+    public struct Appearance: Equatable {
+        /// The accent / primary color. Maps to `appearance.colors.primary` (iOS) and the `primary` color of both
+        /// the light & dark palettes (Android). When `nil`, the SDK's default primary color is left untouched.
+        public var primaryColor: PrimaryColor?
+
+        public init(primaryColor: PrimaryColor? = nil) {
+            self.primaryColor = primaryColor
+        }
+
+        /// An sRGB color expressed as components in the range 0...1.
+        ///
+        /// This is platform-neutral on purpose: iOS payment-sheet colors are `UIColor` while Android's are an
+        /// `@ColorInt` packed `Int`, and a SwiftUI `Color` has no stable cross-platform way to extract its
+        /// components in transpiled code — so the caller supplies the raw sRGB components once and this maps
+        /// them to whichever representation each platform's Stripe SDK needs.
+        public struct PrimaryColor: Equatable {
+            public var red: Double
+            public var green: Double
+            public var blue: Double
+            public var opacity: Double
+
+            public init(red: Double, green: Double, blue: Double, opacity: Double = 1.0) {
+                self.red = red
+                self.green = green
+                self.blue = blue
+                self.opacity = opacity
+            }
+
+            /// Pack the components into an Android `@ColorInt` ARGB `Int` (the same layout as
+            /// `android.graphics.Color.argb`). Pure arithmetic so it compiles on every platform and is unit-testable.
+            /// Each component is clamped to 0...1 then scaled to an 0...255 byte.
+            public var argbColorInt: Int {
+                func byte(_ value: Double) -> Int {
+                    let clamped = min(max(value, 0.0), 1.0)
+                    return Int((clamped * 255.0).rounded())
+                }
+                return (byte(opacity) << 24) | (byte(red) << 16) | (byte(green) << 8) | byte(blue)
+            }
+
+            #if os(iOS)
+            /// The color as a `UIColor`, for the iOS payment sheet.
+            var platformPrimaryColor: UIColor {
+                UIColor(red: CGFloat(min(max(red, 0.0), 1.0)), green: CGFloat(min(max(green, 0.0), 1.0)), blue: CGFloat(min(max(blue, 0.0), 1.0)), alpha: CGFloat(min(max(opacity, 0.0), 1.0)))
+            }
+            #endif
+        }
+    }
+
     /// An address.
     ///
     /// This is a wrapper around the iOS [`PaymentSheet.Address`](https://stripe.dev/stripe-ios/stripepaymentsheet/documentation/stripepaymentsheet/paymentsheet/address) and Android [`com.stripe.android.paymentsheet.PaymentSheet.Address`](https://stripe.dev/stripe-android/paymentsheet/com.stripe.android.paymentsheet/-payment-sheet/-address/index.html)
@@ -562,6 +616,13 @@ public struct StripePaymentButton<Label>: View where Label : View {
             paymentConfig.billingDetailsCollectionConfiguration.address = bdcc.address.platformAddressCollectionMode
             paymentConfig.billingDetailsCollectionConfiguration.attachDefaultsToPaymentMethod = bdcc.attachDefaultsToPaymentMethod
         }
+        if let primaryColor = configuration.appearance?.primaryColor {
+            // Start from the SDK's default appearance and override only the primary color, so every other
+            // appearance default (fonts, shapes, the rest of the palette) is preserved.
+            var stripeAppearance = paymentConfig.appearance
+            stripeAppearance.colors.primary = primaryColor.platformPrimaryColor
+            paymentConfig.appearance = stripeAppearance
+        }
         if let shippingDetails = configuration.shippingDetails {
             paymentConfig.shippingDetails = { shippingDetails.platformShippingDetails }
         }
@@ -602,6 +663,15 @@ public struct StripePaymentButton<Label>: View where Label : View {
         }
         if let bdcc = configuration.billingDetailsCollectionConfiguration {
             cfgbuilder = cfgbuilder.billingDetailsCollectionConfiguration(bdcc.platformBillingDetailsCollectionConfiguration)
+        }
+        if let primaryColor = configuration.appearance?.primaryColor {
+            // Seed each palette from the SDK's light/dark defaults (so non-primary colors stay correct for each
+            // mode) and override only the primary color in both, then apply via the appearance builder.
+            let primaryColorInt = primaryColor.argbColorInt
+            let lightColors = PaymentSheet.Colors.Builder.light().primary(primaryColorInt).build()
+            let darkColors = PaymentSheet.Colors.Builder.dark().primary(primaryColorInt).build()
+            let stripeAppearance = PaymentSheet.Appearance.Builder().colorsLight(lightColors).colorsDark(darkColors).build()
+            cfgbuilder = cfgbuilder.appearance(stripeAppearance)
         }
         if let shippingDetails = configuration.shippingDetails {
             cfgbuilder = cfgbuilder.shippingDetails(shippingDetails.platformShippingDetails)
